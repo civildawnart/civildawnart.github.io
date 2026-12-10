@@ -290,7 +290,7 @@ function sizeLight() {
   lightCv.width = Math.ceil(VW * LIGHT_RES); lightCv.height = Math.ceil(VH * LIGHT_RES);
 }
 function updateSpots(dt, now) {
-  const solo = items[SOLO_ITEM] && items[SOLO_ITEM].el.getBoundingClientRect().top < VH * 0.5;
+  const solo = items[SOLO_ITEM] && items[SOLO_ITEM].el.getBoundingClientRect().top > VH * 0.5;
   const mid = Math.floor(spots.length / 2);
   spots.forEach((s, k) => {
     if (solo) {
