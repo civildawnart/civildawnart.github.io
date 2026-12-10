@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>醜陋的神</title>
+<style>
+  html, body { margin: 0; background: #fff; color: #111; }
+  body { font-family: "Noto Serif TC", "Songti TC", serif; }
+  #world { position: relative; width: 100%; overflow: hidden; }
+  .item { position: absolute; transform-origin: 50% 50%; will-change: top, transform; }
+  .item.text { font-size: 15px; line-height: 1.7; max-width: 260px; }
+  .item img { display: block; width: 100%; height: auto; pointer-events: none; }
+  .ph { background: #ddd; color: #888; font-size: 12px;
+        display: flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+<div id="world"></div>
+
+<script>
+// ===== 內容：第一個在最下面（一進來就看到），越後面越高 =====
+// 圖片：{ type: 'img', src: '檔名.jpg', w: 寬度px }
+// 還沒有圖時用：{ type: 'ph', w: 寬, h: 高, label: '說明' }
+const CONTENT = [
+  { type: 'text', text: '（文字一）' },
+  { type: 'ph', w: 220, h: 300, label: '圖片一' },
+  { type: 'text', text: '（文字二）' },
+  { type: 'ph', w: 280, h: 190, label: '圖片二' },
+  { type: 'text', text: '（文字三）' },
+  { type: 'ph', w: 200, h: 260, label: '圖片三' },
+  { type: 'text', text: '（文字四）' },
+  { type: 'ph', w: 300, h: 200, label: '圖片四' },
+  { type: 'text', text: '（文字五）' },
+];
+
+// ===== 參數 =====
+const GAP = 0.7;          // 每個物件的垂直間距（螢幕高度的倍數）
+const GROUND = 1.0;       // 底部地面區的高度（螢幕高度的倍數），堆積在這裡
+const FALL_LINE = 0.8;    // 物件被捲到螢幕這個比例以下就掉落
+const GRAVITY = 2600;     // px/s²
+const BIN = 8;            // 堆積計算的格子寬度 px
+
+history.scrollRestoration = 'manual';
+const world = document.getElementById('world');
+const vh = window.innerHeight;
+const W = world.clientWidth;
+const H = Math.round(vh * (GROUND + GAP * (CONTENT.length + 1)));
+world.style.height = H + 'px';
+
+const heights = new Array(Math.ceil(W / BIN) + 1).fill(0);
+const items = [];
+
+CONTENT.forEach((c, i) => {
+  const el = document.createElement('div');
+  el.className = 'item';
+  if (c.type === 'text') {
+    el.classList.add('text');
+    el.textContent = c.text;
+  } else if (c.type === 'img') {
+    el.style.width = (c.w || 240) + 'px';
+    const img = document.createElement('img');
+    img.src = c.src; img.alt = c.alt || '';
+    el.appendChild(img);
+  } else {
+    el.classList.add('ph');
+    el.style.width = c.w + 'px';
+    el.style.height = c.h + 'px';
+    el.textContent = c.label || '';
+  }
+  world.appendChild(el);
+  items.push({ el, i, state: 'idle', armed: false });
+});
+
+function place() {
+  items.forEach(it => {
+    const w = it.el.offsetWidth;
+    it.w = w; it.h = it.el.offsetHeight;
+    it.x = Math.round(W * 0.08 + Math.random() * Math.max(0, W * 0.84 - w));
+    it.y = Math.round(H - vh * GROUND - vh * GAP * (it.i + 1));
+    it.el.style.left = it.x + 'px';
+    it.el.style.top = it.y + 'px';
+  });
+}
+
+function drop(it) {
+  it.state = 'falling';
+  it.vy = 0;
+  const a = Math.floor(it.x / BIN), b = Math.ceil((it.x + it.w) / BIN);
+  let top = 0;
+  for (let k = a; k <= b; k++) top = Math.max(top, heights[k] || 0);
+  it.targetY = H - top - it.h;
+  const add = top + it.h * (0.75 + Math.random() * 0.2); // 稍微重疊，像亂堆
+  for (let k = a; k <= b; k++) heights[k] = add;
+  it.rot = 0;
+  it.targetRot = (Math.random() - 0.5) * 50;
+}
+
+function onScroll() {
+  items.forEach(it => {
+    if (it.state !== 'idle') return;
+    const r = it.el.getBoundingClientRect();
+    if (r.bottom < vh * 0.65) it.armed = true;          // 看過了
+    if (it.armed && r.top > vh * FALL_LINE) drop(it);   // 往上爬，它就掉下去
+  });
+}
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  items.forEach(it => {
+    if (it.state !== 'falling') return;
+    it.vy += GRAVITY * dt;
+    it.y += it.vy * dt;
+    const p = Math.min(1, it.vy / 1800);
+    it.rot = it.targetRot * p;
+    if (it.y >= it.targetY) {
+      it.y = it.targetY;
+      if (it.vy > 500) it.vy = -it.vy * 0.18;
+      else { it.state = 'landed'; it.rot = it.targetRot; }
+    }
+    it.el.style.top = it.y + 'px';
+    it.el.style.transform = `rotate(${it.rot}deg)`;
+  });
+  requestAnimationFrame(tick);
+}
+
+window.addEventListener('load', () => {
+  place();
+  window.scrollTo(0, H);   // 從地面開始
+  window.addEventListener('scroll', onScroll, { passive: true });
+  requestAnimationFrame(tick);
+});
+</script>
+</body>
+</html>
