@@ -42,7 +42,8 @@ const CONTENT = [
 // ===== 參數 =====
 const GAP = 0.55;      // 物件之間的垂直距離（螢幕高度倍數）
 const START = 0.45;    // 第一個物件一開始在螢幕的哪個高度（從底部算）
-const TILE = 14;       // 圖片碎片大小 px
+const BREAK_AT = 0.75; // 物件底部被捲到螢幕這個高度（從上往下算）就在空中碎掉
+const TILE = 14;      // 圖片碎片大小 px
 const DUST = 1.2;      // 粒子量倍率
 const GRAVITY = 1800;  // px/s²
 const BIN = 6;         // 堆積計算格寬 px
@@ -214,7 +215,8 @@ function tick(now) {
   items.forEach(it => {
     if (it.state !== 'idle') return;
     const r = it.el.getBoundingClientRect();
-    if (atTop || r.bottom >= VH - groundUnder(r.left, r.right)) shatter(it);
+    const line = Math.min(VH * BREAK_AT, VH - groundUnder(r.left, r.right));
+    if (atTop || r.bottom >= line) shatter(it);
   });
 
   fctx.clearRect(0, 0, VW, VH);
