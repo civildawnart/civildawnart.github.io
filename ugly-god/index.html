@@ -5,26 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>醜陋的神</title>
 <style>
-  html, body { margin: 0; background: #fff; color: #111; }
+  html, body { margin: 0; background: #000; color: #eee; }
   body { font-family: "Noto Serif TC", "Songti TC", serif; }
   #world { position: relative; width: 100%; }
   .item { position: absolute; left: 50%; transform: translateX(-50%); }
   .item.text { font-size: 16px; line-height: 1.8; width: min(320px, 82vw); text-align: center; white-space: pre-line; }
   .item.text .line { white-space: nowrap; }
   .item.text.big { font-size: 26px; letter-spacing: 0.1em; }
-  .item.text.small { font-size: 12px; color: #666; }
+  .item.text.small { font-size: 12px; color: #999; }
   .item img { display: block; width: 100%; height: auto; }
-  .ph { background: #ddd; color: #888; font-size: 12px;
+  .ph { background: #333; color: #777; font-size: 12px;
         display: flex; align-items: center; justify-content: center; }
   .off { visibility: hidden; }
   canvas.layer { position: fixed; inset: 0; width: 100vw; height: 100vh;
                  pointer-events: none; z-index: 10; }
+  #light { z-index: 11; }
 </style>
 </head>
 <body>
 <div id="world"></div>
 <canvas class="layer" id="pile"></canvas>
 <canvas class="layer" id="fx"></canvas>
+<canvas class="layer" id="light"></canvas>
 
 <script>
 // ===== 內容：第一個在最下面（一進來就看到），越後面越高 =====
@@ -56,6 +58,12 @@ const DUST = 1;          // 粒子量倍率
 const GRAVITY = 1500;    // px/s²
 const BIN = 6;           // 堆積計算格寬 px
 const REPOSE = 5;        // 山坡陡度：越小山越平
+
+// ===== 聚光燈 =====
+const DARK = 0.85;       // 燈照不到的地方有多暗（0 = 不暗，1 = 全黑）
+const SPOT_X = [0.2, 0.5, 0.8]; // 三盞燈的水平位置
+const SOLO_ITEM = 5;     // 這一項（從 0 數）爬過螢幕中間後，只剩中間那盞燈
+const LIGHT_RES = 0.25;  // 燈光畫布解析度，低一點邊緣比較柔
 
 history.scrollRestoration = 'manual';
 const world = document.getElementById('world');
@@ -146,8 +154,8 @@ function preparePic(it) {
   if (it.img) {
     try { s.drawImage(it.img, 0, 0, w, h); } catch (e) {}
   } else {
-    s.fillStyle = '#ddd'; s.fillRect(0, 0, w, h);
-    s.fillStyle = '#888'; s.font = '12px serif'; s.textAlign = 'center';
+    s.fillStyle = '#333'; s.fillRect(0, 0, w, h);
+    s.fillStyle = '#777'; s.font = '12px serif'; s.textAlign = 'center';
     s.fillText(it.c.label || '', w / 2, h / 2 + 4);
   }
   it.src = src; it.sctx = s; it.w = w; it.h = h;
@@ -168,6 +176,7 @@ function sizeCanvases() {
     for (let k = 0; k < Math.min(n, old.length); k++) heights[k] = old[k];
   }
   redrawPile();
+  if (typeof sizeLight === 'function') sizeLight();
 }
 function redrawPile() {
   pctx.clearRect(0, 0, VW, VH);
@@ -274,6 +283,70 @@ function restore(u) {
 }
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
+// ---------- 聚光燈 ----------
+const lightCv = document.getElementById('light'), lctx = lightCv.getContext('2d');
+const spots = SPOT_X.map(x => ({ x, on: Math.random() < 0.5, i: 0, v: 0, next: 0, flick: 0 }));
+function sizeLight() {
+  lightCv.width = Math.ceil(VW * LIGHT_RES); lightCv.height = Math.ceil(VH * LIGHT_RES);
+}
+function updateSpots(dt, now) {
+  const solo = items[SOLO_ITEM] && items[SOLO_ITEM].el.getBoundingClientRect().top < VH * 0.5;
+  const mid = Math.floor(spots.length / 2);
+  spots.forEach((s, k) => {
+    if (solo) {
+      const want = k === mid;
+      if (want !== s.on) { s.on = want; s.flick = now + 180; }
+      s.next = now + 500;
+    } else if (now > s.next) {
+      s.on = !s.on;
+      s.next = now + (s.on ? 400 + Math.random() * 1800 : 250 + Math.random() * 1500);
+      s.flick = now + 160;
+    }
+    s.i += ((s.on ? 1 : 0) - s.i) * Math.min(1, dt * (s.on ? 20 : 9));
+    s.v = (s.on && now < s.flick && Math.random() < 0.5) ? s.i * 0.25 : s.i;
+  });
+}
+function beam(ctx, cx, top, bot) {
+  ctx.beginPath();
+  ctx.moveTo(cx - top, -40); ctx.lineTo(cx + top, -40);
+  ctx.lineTo(cx + bot, VH); ctx.lineTo(cx - bot, VH);
+  ctx.closePath();
+}
+function drawLight() {
+  const c = lctx;
+  c.setTransform(LIGHT_RES, 0, 0, LIGHT_RES, 0, 0);
+  c.globalCompositeOperation = 'source-over';
+  c.filter = 'none';
+  c.clearRect(0, 0, VW, VH);
+  c.fillStyle = `rgba(0,0,0,${DARK})`;
+  c.fillRect(0, 0, VW, VH);
+  c.filter = 'blur(7px)';
+  const top = Math.max(14, VW * 0.015), bot = Math.max(190, VW * 0.17);
+  c.globalCompositeOperation = 'destination-out';
+  spots.forEach(s => {
+    if (s.v < 0.01) return;
+    const cx = s.x * VW;
+    const g = c.createLinearGradient(0, 0, 0, VH);
+    g.addColorStop(0, `rgba(0,0,0,${0.55 * s.v})`);
+    g.addColorStop(1, `rgba(0,0,0,${0.95 * s.v})`);
+    c.fillStyle = g; beam(c, cx, top, bot); c.fill();
+    c.save(); c.translate(cx, VH); c.scale(1, 0.22);
+    const rg = c.createRadialGradient(0, 0, 0, 0, 0, bot * 1.4);
+    rg.addColorStop(0, `rgba(0,0,0,${s.v})`); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = rg; c.beginPath(); c.arc(0, 0, bot * 1.4, 0, Math.PI * 2); c.fill();
+    c.restore();
+  });
+  c.globalCompositeOperation = 'source-over';
+  spots.forEach(s => {   // 光束裡的一點霧
+    if (s.v < 0.01) return;
+    const g = c.createLinearGradient(0, 0, 0, VH);
+    g.addColorStop(0, `rgba(255,255,255,${0.10 * s.v})`);
+    g.addColorStop(1, `rgba(255,255,255,${0.03 * s.v})`);
+    c.fillStyle = g; beam(c, s.x * VW, top, bot); c.fill();
+  });
+  c.filter = 'none';
+}
+
 // ---------- 主迴圈 ----------
 let last = performance.now();
 function tick(now) {
@@ -360,6 +433,8 @@ function tick(now) {
     fctx.fillRect(d.x, d.y, 2, 2);
   }
   fctx.globalAlpha = 1;
+  updateSpots(dt, now);
+  drawLight();
   requestAnimationFrame(tick);
 }
 
