@@ -7,23 +7,28 @@
 <style>
   html, body { margin: 0; background: #fff; color: #111; }
   body { font-family: "Noto Serif TC", "Songti TC", serif; }
-  #world { position: relative; width: 100%; overflow: hidden; }
-  .item { position: absolute; transform-origin: 50% 50%; will-change: top, transform; }
-  .item.text { font-size: 15px; line-height: 1.7; max-width: 260px; }
-  .item img { display: block; width: 100%; height: auto; pointer-events: none; }
+  #world { position: relative; width: 100%; }
+  .item { position: absolute; left: 50%; transform: translateX(-50%); }
+  .item.text { font-size: 15px; line-height: 1.7; width: min(300px, 80vw); text-align: center; }
+  .item img { display: block; width: 100%; height: auto; }
   .ph { background: #ddd; color: #888; font-size: 12px;
         display: flex; align-items: center; justify-content: center; }
+  .gone { visibility: hidden; }
+  canvas.layer { position: fixed; inset: 0; width: 100vw; height: 100vh;
+                 pointer-events: none; z-index: 10; }
 </style>
 </head>
 <body>
 <div id="world"></div>
+<canvas class="layer" id="pile"></canvas>
+<canvas class="layer" id="fx"></canvas>
 
 <script>
 // ===== 內容：第一個在最下面（一進來就看到），越後面越高 =====
 // 圖片：{ type: 'img', src: '檔名.jpg', w: 寬度px }
 // 還沒有圖時用：{ type: 'ph', w: 寬, h: 高, label: '說明' }
 const CONTENT = [
-  { type: 'text', text: '（文字一）' },
+  { type: 'text', text: '（文字一）這裡放一段文字，碎掉的時候會散成一個一個字。' },
   { type: 'ph', w: 220, h: 300, label: '圖片一' },
   { type: 'text', text: '（文字二）' },
   { type: 'ph', w: 280, h: 190, label: '圖片二' },
@@ -35,101 +40,218 @@ const CONTENT = [
 ];
 
 // ===== 參數 =====
-const GAP = 0.7;          // 每個物件的垂直間距（螢幕高度的倍數）
-const GROUND = 1.0;       // 底部地面區的高度（螢幕高度的倍數），堆積在這裡
-const FALL_LINE = 0.8;    // 物件被捲到螢幕這個比例以下就掉落
-const GRAVITY = 2600;     // px/s²
-const BIN = 8;            // 堆積計算的格子寬度 px
+const GAP = 0.55;      // 物件之間的垂直距離（螢幕高度倍數）
+const START = 0.45;    // 第一個物件一開始在螢幕的哪個高度（從底部算）
+const TILE = 14;       // 圖片碎片大小 px
+const DUST = 1.2;      // 粒子量倍率
+const GRAVITY = 1800;  // px/s²
+const BIN = 6;         // 堆積計算格寬 px
+const REPOSE = 5;      // 山坡陡度：相鄰格子最多差幾 px，越小山越平
 
 history.scrollRestoration = 'manual';
 const world = document.getElementById('world');
-const vh = window.innerHeight;
-const W = world.clientWidth;
-const H = Math.round(vh * (GROUND + GAP * (CONTENT.length + 1)));
-world.style.height = H + 'px';
+const pileCv = document.getElementById('pile'), pctx = pileCv.getContext('2d');
+const fxCv = document.getElementById('fx'), fctx = fxCv.getContext('2d');
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+let VW = innerWidth, VH = innerHeight;
 
-const heights = new Array(Math.ceil(W / BIN) + 1).fill(0);
+let heights = [];          // 地面高度（從螢幕底部往上量）
+const settled = [];        // 落定的碎片 {x, b(距底部), rot, draw}
+const frags = [];          // 正在飛的碎片
+const dust = [];           // 粒子
 const items = [];
 
+// ---------- 建立內容 ----------
 CONTENT.forEach((c, i) => {
   const el = document.createElement('div');
   el.className = 'item';
-  if (c.type === 'text') {
-    el.classList.add('text');
-    el.textContent = c.text;
-  } else if (c.type === 'img') {
+  if (c.type === 'text') { el.classList.add('text'); el.textContent = c.text; }
+  else if (c.type === 'img') {
     el.style.width = (c.w || 240) + 'px';
     const img = document.createElement('img');
     img.src = c.src; img.alt = c.alt || '';
     el.appendChild(img);
   } else {
     el.classList.add('ph');
-    el.style.width = c.w + 'px';
-    el.style.height = c.h + 'px';
+    el.style.width = c.w + 'px'; el.style.height = c.h + 'px';
     el.textContent = c.label || '';
   }
   world.appendChild(el);
-  items.push({ el, i, state: 'idle', armed: false });
+  items.push({ el, c, i, state: 'idle' });
 });
 
-function place() {
+const H = Math.round(VH * (1 + GAP * CONTENT.length));
+world.style.height = H + 'px';
+function layout() {
   items.forEach(it => {
-    const w = it.el.offsetWidth;
-    it.w = w; it.h = it.el.offsetHeight;
-    it.x = Math.round(W * 0.08 + Math.random() * Math.max(0, W * 0.84 - w));
-    it.y = Math.round(H - vh * GROUND - vh * GAP * (it.i + 1));
-    it.el.style.left = it.x + 'px';
-    it.el.style.top = it.y + 'px';
+    it.el.style.top = (H - VH * START - VH * GAP * it.i - it.el.offsetHeight / 2) + 'px';
   });
 }
 
-function drop(it) {
-  it.state = 'falling';
-  it.vy = 0;
-  const a = Math.floor(it.x / BIN), b = Math.ceil((it.x + it.w) / BIN);
-  let top = 0;
-  for (let k = a; k <= b; k++) top = Math.max(top, heights[k] || 0);
-  it.targetY = H - top - it.h;
-  const add = top + it.h * (0.75 + Math.random() * 0.2); // 稍微重疊，像亂堆
-  for (let k = a; k <= b; k++) heights[k] = add;
-  it.rot = 0;
-  it.targetRot = (Math.random() - 0.5) * 50;
+// ---------- 畫布 ----------
+function sizeCanvases() {
+  VW = innerWidth; VH = innerHeight;
+  [pileCv, fxCv].forEach(cv => { cv.width = VW * DPR; cv.height = VH * DPR; });
+  pctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const n = Math.ceil(VW / BIN) + 2;
+  if (heights.length !== n) {
+    const old = heights; heights = new Array(n).fill(0);
+    for (let k = 0; k < Math.min(n, old.length); k++) heights[k] = old[k];
+  }
+  redrawPile();
+}
+function redrawPile() {
+  pctx.clearRect(0, 0, VW, VH);
+  settled.forEach(drawSettled);
+}
+function drawSettled(s) {
+  pctx.save();
+  pctx.translate(s.x, VH - s.b);
+  pctx.rotate(s.rot);
+  s.draw(pctx);
+  pctx.restore();
+}
+const groundAt = x => heights[Math.max(0, Math.min(heights.length - 1, Math.round(x / BIN)))] || 0;
+function groundUnder(a, b) {
+  let m = 0;
+  for (let k = Math.floor(a / BIN); k <= Math.ceil(b / BIN); k++) m = Math.max(m, heights[k] || 0);
+  return m;
 }
 
-function onScroll() {
+// ---------- 碎掉 ----------
+function shatter(it) {
+  it.state = 'broken';
+  const r = it.el.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+
+  if (it.c.type === 'text') {
+    const node = it.el.firstChild;
+    const cs = getComputedStyle(it.el);
+    const font = `${cs.fontSize} ${cs.fontFamily}`;
+    const range = document.createRange();
+    for (let k = 0; k < node.length; k++) {
+      const ch = node.data[k];
+      if (!ch.trim()) continue;
+      range.setStart(node, k); range.setEnd(node, k + 1);
+      const b = range.getBoundingClientRect();
+      if (!b.width) continue;
+      spawn(b.left + b.width / 2, b.top + b.height / 2, b.width, b.height, cx, cy,
+        ctx => { ctx.font = font; ctx.fillStyle = '#111'; ctx.textAlign = 'center';
+                 ctx.textBaseline = 'middle'; ctx.fillText(ch, 0, 0); });
+    }
+  } else {
+    // 把圖畫到離屏畫布，再切成碎片
+    const src = document.createElement('canvas');
+    src.width = Math.ceil(r.width); src.height = Math.ceil(r.height);
+    const s = src.getContext('2d');
+    if (it.c.type === 'img') {
+      const img = it.el.querySelector('img');
+      try { s.drawImage(img, 0, 0, r.width, r.height); } catch (e) {}
+    } else {
+      s.fillStyle = '#ddd'; s.fillRect(0, 0, r.width, r.height);
+      s.fillStyle = '#888'; s.font = '12px serif'; s.textAlign = 'center';
+      s.fillText(it.c.label || '', r.width / 2, r.height / 2);
+    }
+    for (let y = 0; y < r.height; y += TILE) for (let x = 0; x < r.width; x += TILE) {
+      const w = Math.min(TILE, r.width - x), h = Math.min(TILE, r.height - y);
+      const sx = x, sy = y;
+      spawn(r.left + x + w / 2, r.top + y + h / 2, w, h, cx, cy,
+        ctx => ctx.drawImage(src, sx, sy, w, h, -w / 2, -h / 2, w, h));
+      // 粒子：從碎片取顏色
+      if (Math.random() < 0.6 * DUST) {
+        let col = '#999';
+        try { const d = s.getImageData(sx + w / 2 | 0, sy + h / 2 | 0, 1, 1).data;
+              col = `rgb(${d[0]},${d[1]},${d[2]})`; } catch (e) {}
+        for (let q = 0; q < 3; q++) dust.push({
+          x: r.left + x + Math.random() * w, y: r.top + y + Math.random() * h,
+          vx: (Math.random() - 0.5) * 500, vy: -Math.random() * 600,
+          life: 0.6 + Math.random() * 0.9, col });
+      }
+    }
+  }
+  it.el.classList.add('gone');
+}
+
+function spawn(x, y, w, h, cx, cy, draw) {
+  frags.push({
+    x, y, w, h, draw,
+    vx: (x - cx) * (2 + Math.random() * 3) + (Math.random() - 0.5) * 120,
+    vy: -150 - Math.random() * 450,
+    rot: 0, vr: (Math.random() - 0.5) * 14,
+  });
+}
+
+function settle(f) {
+  // 沿著山坡滑到穩定的位置
+  let k = Math.max(1, Math.min(heights.length - 2, Math.round(f.x / BIN)));
+  for (let n = 0; n < 200; n++) {
+    const h = heights[k], l = heights[k - 1], r = heights[k + 1];
+    if (h - l > REPOSE && l <= r && k > 1) k--;
+    else if (h - r > REPOSE && k < heights.length - 2) k++;
+    else break;
+  }
+  const base = heights[k];
+  const span = Math.max(1, Math.round(f.w / BIN / 2));
+  const add = f.h * 0.55;
+  for (let j = -span; j <= span; j++) {
+    const kk = k + j;
+    if (kk >= 0 && kk < heights.length) heights[kk] += add * (1 - Math.abs(j) / (span + 1));
+  }
+  const s = { x: k * BIN + (Math.random() - 0.5) * BIN, b: base + f.h * 0.35, rot: f.rot, draw: f.draw };
+  settled.push(s);
+  drawSettled(s);
+}
+
+// ---------- 主迴圈 ----------
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(0.033, (now - last) / 1000);
+  last = now;
+
+  // 被推到地面的東西碎掉；爬到頂端，剩下的全部掉下來
+  const atTop = climbed && window.scrollY <= 2;
   items.forEach(it => {
     if (it.state !== 'idle') return;
     const r = it.el.getBoundingClientRect();
-    if (r.bottom < vh * 0.65) it.armed = true;          // 看過了
-    if (it.armed && r.top > vh * FALL_LINE) drop(it);   // 往上爬，它就掉下去
+    if (atTop || r.bottom >= VH - groundUnder(r.left, r.right)) shatter(it);
   });
-}
 
-let last = performance.now();
-function tick(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  items.forEach(it => {
-    if (it.state !== 'falling') return;
-    it.vy += GRAVITY * dt;
-    it.y += it.vy * dt;
-    const p = Math.min(1, it.vy / 1800);
-    it.rot = it.targetRot * p;
-    if (it.y >= it.targetY) {
-      it.y = it.targetY;
-      if (it.vy > 500) it.vy = -it.vy * 0.18;
-      else { it.state = 'landed'; it.rot = it.targetRot; }
+  fctx.clearRect(0, 0, VW, VH);
+  for (let n = frags.length - 1; n >= 0; n--) {
+    const f = frags[n];
+    f.vy += GRAVITY * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt; f.rot += f.vr * dt;
+    if (f.x < 0) { f.x = 0; f.vx *= -0.4; }
+    if (f.x > VW) { f.x = VW; f.vx *= -0.4; }
+    if (f.vy > 0 && f.y + f.h * 0.4 >= VH - groundAt(f.x)) {
+      settle(f); frags.splice(n, 1); continue;
     }
-    it.el.style.top = it.y + 'px';
-    it.el.style.transform = `rotate(${it.rot}deg)`;
-  });
+    fctx.save(); fctx.translate(f.x, f.y); fctx.rotate(f.rot); f.draw(fctx); fctx.restore();
+  }
+  for (let n = dust.length - 1; n >= 0; n--) {
+    const d = dust[n];
+    d.life -= dt;
+    if (d.life <= 0) { dust.splice(n, 1); continue; }
+    d.vy += GRAVITY * 0.5 * dt; d.vx *= 0.98;
+    d.x += d.vx * dt; d.y += d.vy * dt;
+    fctx.globalAlpha = Math.min(1, d.life * 1.5);
+    fctx.fillStyle = d.col;
+    fctx.fillRect(d.x, d.y, 2, 2);
+  }
+  fctx.globalAlpha = 1;
   requestAnimationFrame(tick);
 }
 
+let climbed = false;
+window.addEventListener('scroll', () => {
+  if (window.scrollY < H - VH - 50) climbed = true;
+}, { passive: true });
+window.addEventListener('resize', sizeCanvases);
 window.addEventListener('load', () => {
-  place();
-  window.scrollTo(0, H);   // 從地面開始
-  window.addEventListener('scroll', onScroll, { passive: true });
+  sizeCanvases();
+  layout();
+  window.scrollTo(0, H);
   requestAnimationFrame(tick);
 });
 </script>
